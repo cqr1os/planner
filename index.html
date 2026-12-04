@@ -2032,6 +2032,19 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
   }
 
   sayEl.addEventListener("input", sayChanged);
+  // iPhone dictation sometimes drops words into the box without telling the page,
+  // so also check the box a few times a second while it's open, and when you leave it.
+  let lastSay = sayEl.value;
+  const sayPoll = () => {
+    if (sayEl.value !== lastSay) {
+      lastSay = sayEl.value;
+      sayChanged();
+    }
+  };
+  for (const ev of ["change", "keyup", "compositionend", "blur", "paste"]) sayEl.addEventListener(ev, () => setTimeout(sayPoll, 0));
+  let sayPollTimer = null;
+  sayEl.addEventListener("focus", () => { clearInterval(sayPollTimer); sayPollTimer = setInterval(sayPoll, 400); });
+  sayEl.addEventListener("blur", () => { clearInterval(sayPollTimer); sayPoll(); });
   const photoInput = document.getElementById("photo-input");
   document.getElementById("photo-btn").addEventListener("click", () => photoInput.click());
   photoInput.addEventListener("change", () => { addPicFiles(photoInput.files); photoInput.value = ""; });
