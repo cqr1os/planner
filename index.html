@@ -692,6 +692,8 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
 .inline-edit { width: 100%; resize: none; border: 1.5px solid var(--accent); border-radius: 10px; padding: 6px 8px; font: inherit; font-size: 18px; font-weight: 600; color: var(--ink); background: var(--paper); line-height: 1.3; }
 .inline-edit:focus { outline: 0; }
 .text .link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.voice-wait { color: var(--muted); font-style: italic; font-weight: 500; }
+.mic.on { background: var(--danger) !important; color: #fff !important; }
 </style>
 </head>
 <body>
@@ -1963,6 +1965,7 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
       const c = checksFor(n);
       body.append(c.ul, el("span", "tag", c.label));
     } else if (n.text) body.append(linkText(n.text));
+    else if (n.voice) body.append(el("span", "text voice-wait", "🎙️ Voice note" + (n.secs ? " (" + mmss(n.secs * 1000) + ")" : "") + " · writing it out…"));
     if (Array.isArray(n.imgs) && n.imgs.length) body.append(picsFor(n.imgs));
     if (isCozy(n)) body.append(el("span", "tag cozy", "Cozy idea"));
     row.append(time, mark, body);
@@ -2172,15 +2175,87 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
     }, 6000);
   }
 
-  // On iPhone, Safari's speech tool is weak inside home-screen apps, so the mic button
-  // opens the keyboard instead and points at the keyboard's own mic (Apple dictation, much better).
-  micBtn.addEventListener("click", () => {
-    if (isIOS) {
-      sayEl.focus();
-      setSayStatus("Tap the 🎤 at the bottom right of your keyboard and talk");
+  // ---------- voice notes ----------
+  // The mic records you (pauses don't stop it). The recording goes to voice/<note id>.<ext> in the
+  // private repo, and the Mac turns it into words with Whisper and fills in the note (planner-voice/voice_worker.py).
+  const VOICE_PENDING = "planner-voice-pending";
+  let recorder = null;
+  let recChunks = [];
+  let recStart = 0;
+  let recTimer = null;
+  const voiceList = () => { try { return JSON.parse(localStorage.getItem(VOICE_PENDING) || "[]"); } catch (e) { return []; } };
+  const setVoiceList = (l) => { try { localStorage.setItem(VOICE_PENDING, JSON.stringify(l)); } catch (e) {} };
+  const mmss = (ms) => { const t = Math.floor(ms / 1000); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+
+  async function startRecording() {
+    if (!window.MediaRecorder || !navigator.mediaDevices) { setSayStatus("This device can't record here. Use the keyboard's mic instead."); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      setSayStatus("The Planner isn't allowed to use the mic. Allow it in Settings, then try again.");
       return;
     }
-    rec ? rec.stop() : startTalking();
+    const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    recChunks = [];
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(recChunks, { type: recorder.mimeType || type || "audio/mp4" });
+      const ms = Date.now() - recStart;
+      recorder = null;
+      clearInterval(recTimer);
+      micBtn.classList.remove("on");
+      micBtn.setAttribute("aria-pressed", "false");
+      if (ms < 800 || !blob.size) { setSayStatus("Too short, try again."); return; }
+      saveVoiceNote(blob, ms);
+    };
+    recorder.start(1000);
+    recStart = Date.now();
+    micBtn.classList.add("on");
+    micBtn.setAttribute("aria-pressed", "true");
+    const tick = () => setSayStatus("Recording " + mmss(Date.now() - recStart) + " · tap the mic to stop", true);
+    tick();
+    recTimer = setInterval(tick, 500);
+  }
+
+  function saveVoiceNote(blob, ms) {
+    const ext = /webm/.test(blob.type) ? "webm" : "m4a";
+    const fr = new FileReader();
+    fr.onload = () => {
+      const now = Date.now();
+      const id = newId();
+      idbRun("readwrite", (st) => st.put({ data: fr.result, ext }, "voice:" + id));
+      setVoiceList(voiceList().concat(id));
+      notes = notes.concat({ id, text: "", voice: true, secs: Math.round(ms / 1000), at: now, updated: now, done: false });
+      saveNotes();
+      renderNotes();
+      setSayStatus(backup.key ? "Saved. Your Mac will write it out in about a minute." : "Saved. Connect your phone and Mac so it can be written out.");
+      scheduleBackup(0);
+    };
+    fr.readAsDataURL(blob);
+  }
+
+  async function uploadVoices(key) {
+    for (const id of voiceList()) {
+      const v = await idbRun("readonly", (st) => st.get("voice:" + id));
+      if (!v || !v.data) { setVoiceList(voiceList().filter((x) => x !== id)); continue; }
+      const res = await fetch(REPO + "/contents/voice/" + id + "." + v.ext, {
+        method: "PUT",
+        cache: "no-store",
+        headers: Object.assign({ "Content-Type": "application/json" }, ghHeaders(key)),
+        body: JSON.stringify({ message: "Voice note", content: v.data.split(",")[1] })
+      });
+      if (res.ok || res.status === 422) setVoiceList(voiceList().filter((x) => x !== id));
+      else throw backupError(res.status);
+    }
+  }
+
+  micBtn.setAttribute("aria-label", "Record a voice note");
+  micBtn.addEventListener("click", () => {
+    if (recorder) recorder.stop();
+    else startRecording();
   });
 
   // ---------- Notes / Week pages ----------
@@ -2381,6 +2456,7 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
     try {
       for (const file of SYNC_FILES) await syncFile(key, file);
       await uploadPics(key);
+      await uploadVoices(key);
       if (notesNeedPics()) renderNotes();
       setBackup({ state: "ok", at: Date.now() });
     } catch (e) {
@@ -2700,7 +2776,7 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
 
   if ("serviceWorker" in navigator) {
     // when a new version arrives, switch to it right away unless you're mid-typing
-    const typing = () => editingNow || pendingPics.length > 0 || !sheet.hidden || cards.some((c) => c.inputs.some((i) => i.value)) || !!keyInput.value || !!connectInput.value || !!sayEl.value || !!rec;
+    const typing = () => !!recorder || editingNow || pendingPics.length > 0 || !sheet.hidden || cards.some((c) => c.inputs.some((i) => i.value)) || !!keyInput.value || !!connectInput.value || !!sayEl.value || !!rec;
     const hadController = !!navigator.serviceWorker.controller;
     let reloadWhenHidden = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
