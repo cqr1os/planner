@@ -2159,7 +2159,16 @@ html, body { font-family: var(--serif); -webkit-font-smoothing: antialiased; }
     }, 6000);
   }
 
-  micBtn.addEventListener("click", () => (rec ? rec.stop() : startTalking()));
+  // On iPhone, Safari's speech tool is weak inside home-screen apps, so the mic button
+  // opens the keyboard instead and points at the keyboard's own mic (Apple dictation, much better).
+  micBtn.addEventListener("click", () => {
+    if (isIOS) {
+      sayEl.focus();
+      setSayStatus("Tap the 🎤 at the bottom right of your keyboard and talk");
+      return;
+    }
+    rec ? rec.stop() : startTalking();
+  });
 
   // ---------- Notes / Week pages ----------
 
